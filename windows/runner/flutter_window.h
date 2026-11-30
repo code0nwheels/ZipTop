@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -28,6 +30,19 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // ZipTop: lib/core/platform/keep_awake.dart turns this on while the window
+  // is full screen, to keep the screen saver and display sleep away.
+  void SetKeepAwake(bool on);
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      keep_awake_channel_;
+
+  // The power request held while keeping awake, or nullptr.
+  HANDLE keep_awake_request_ = nullptr;
+
+  // Whether SC_SCREENSAVE and SC_MONITORPOWER are being swallowed.
+  bool keep_awake_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

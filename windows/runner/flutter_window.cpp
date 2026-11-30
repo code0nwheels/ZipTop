@@ -1,5 +1,7 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -15,6 +17,8 @@ FlutterWindow::~FlutterWindow() {
   // controller is deleted, so that message no longer reaches a controller
   // that is halfway through destruction (letting the member's destructor do
   // it would leave the pointer set and crash in FlutterWindowsView).
+  SetKeepAwake(false);
+  keep_awake_channel_ = nullptr;
   flutter_controller_ = nullptr;
 }
 
@@ -34,6 +38,23 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  keep_awake_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "ziptop/keep_awake",
+          &flutter::StandardMethodCodec::GetInstance());
+  keep_awake_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const auto* on = std::get_if<bool>(call.arguments());
+        if (call.method_name() != "set" || on == nullptr) {
+          result->NotImplemented();
+          return;
+        }
+        SetKeepAwake(*on);
+        result->Success();
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -54,6 +75,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  SetKeepAwake(false);
+  keep_awake_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -65,6 +88,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Keeping awake: the power request keeps the display on, but only this
+  // stops the screen saver. Windows asks the foreground window first, which
+  // a full-screen window is, and returning 0 cancels it.
+  if (message == WM_SYSCOMMAND && keep_awake_) {
+    const WPARAM command = wparam & 0xFFF0;
+    if (command == SC_SCREENSAVE || command == SC_MONITORPOWER) {
+      return 0;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -84,4 +117,29 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}
+
+void FlutterWindow::SetKeepAwake(bool on) {
+  keep_awake_ = on;
+  if (on && keep_awake_request_ == nullptr) {
+    // A request of its own, so it neither overrides nor is overridden by
+    // wakelock_plus's per-thread SetThreadExecutionState.
+    REASON_CONTEXT reason = {};
+    reason.Version = POWER_REQUEST_CONTEXT_VERSION;
+    reason.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    reason.Reason.SimpleReasonString =
+        const_cast<LPWSTR>(L"Watching full screen");
+    HANDLE request = ::PowerCreateRequest(&reason);
+    if (request == INVALID_HANDLE_VALUE) {
+      return;
+    }
+    ::PowerSetRequest(request, PowerRequestDisplayRequired);
+    ::PowerSetRequest(request, PowerRequestSystemRequired);
+    keep_awake_request_ = request;
+  } else if (!on && keep_awake_request_ != nullptr) {
+    ::PowerClearRequest(keep_awake_request_, PowerRequestDisplayRequired);
+    ::PowerClearRequest(keep_awake_request_, PowerRequestSystemRequired);
+    ::CloseHandle(keep_awake_request_);
+    keep_awake_request_ = nullptr;
+  }
 }
