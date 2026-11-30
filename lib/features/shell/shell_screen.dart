@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/models/catalog.dart';
 import '../../core/platform/app_channel.dart';
 import '../../core/platform/browser.dart';
+import '../../core/platform/keep_awake.dart';
 import '../../core/platform/tray.dart';
 import '../../core/platform/window_placement.dart';
 import '../../core/session/playback_session.dart';
@@ -390,6 +391,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
       _fullscreen = value;
       _edgePanel = false;
     });
+    // No screen saver or display sleep while full screen, paused or not.
+    unawaited(KeepAwake.set(value));
     // Only the video, multiview and a playing recording have a full-screen form.
     if (value &&
         (_view == _View.guide || (_view == _View.recordings && _playing == null))) {
@@ -863,6 +866,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
     windowManager.removeListener(this);
     trayManager.removeListener(this);
     AppChannel.stopListening();
+    unawaited(KeepAwake.set(false));
     unawaited(windowManager.setPreventClose(false));
     _controlsTimer?.cancel();
     _bootRetry?.cancel();
