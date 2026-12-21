@@ -67,6 +67,7 @@ class LiveController extends ChangeNotifier {
   }) : _preferences = settings.playerPreferences {
     session.addListener(_onSession);
     settings.addListener(_onSettings);
+    player.externalPlayback.addListener(_syncWatchPrompt);
     unawaited(player.applyPreferences(_preferences));
     // While casting, this window's player is stopped and the device's
     // events count instead.
@@ -91,6 +92,11 @@ class LiveController extends ChangeNotifier {
   static const maxNumberDigits = 4;
   static const numberCommitDelay = Duration(seconds: 2);
   static const numberErrorFlash = Duration(milliseconds: 700);
+
+  /// How long after the viewer last did something here "are you still
+  /// watching?" is answered for them while the picture is on a TV. After
+  /// that it is asked, so a TV left on doesn't stream forever.
+  static const unattendedLimit = Duration(hours: 4);
   static const _errorGrace = Duration(seconds: 4);
 
   /// How long the stream may buffer before it is reloaded.
@@ -132,6 +138,45 @@ class LiveController extends ChangeNotifier {
   /// The device the stream is cast to, or null when it plays here.
   RemoteOutput? get remote => _remote;
   Channel? get previous => _previous;
+
+  /// True while "are you still watching?" waits for an answer and the picture
+  /// is on a TV (cast or AirPlay), which only happens past [unattendedLimit].
+  /// The question only shows in this window, which the viewer probably isn't
+  /// looking at.
+  ValueListenable<bool> get watchPromptElsewhere => _watchPromptElsewhere;
+  final _watchPromptElsewhere = ValueNotifier(false);
+
+  Timer? _unattendedTimer;
+  bool _unattended = false;
+
+  void _syncWatchPrompt() {
+    if (_disposed) return;
+    final elsewhere = _remote != null || player.externalPlayback.value;
+    session.autoExtendWatch = elsewhere && !_unattended;
+    if (session.autoExtendWatch && session.warningSeconds != null) {
+      // Already being asked when the picture moved to the TV.
+      session.extendWatch();
+    }
+    _watchPromptElsewhere.value = elsewhere && session.warningSeconds != null;
+  }
+
+  /// The viewer did something here, so [unattendedLimit] starts over.
+  void _viewerActive() {
+    if (_disposed) return;
+    _unattendedTimer?.cancel();
+    _unattendedTimer = Timer(unattendedLimit, () {
+      _unattended = true;
+      _syncWatchPrompt();
+    });
+    _unattended = false;
+    _syncWatchPrompt();
+  }
+
+  /// The viewer's own answer to "are you still watching?".
+  void keepWatching() {
+    session.extendWatch();
+    _viewerActive();
+  }
 
   /// Set when retries ran out; cleared by [retryNow] or tuning.
   String? get failure => _failure;
@@ -202,6 +247,7 @@ class LiveController extends ChangeNotifier {
   /// Tunes [channel]. When it was picked from a row, pass that row as [scope]
   /// so Up/Down stay inside it.
   Future<void> tune(Channel channel, {List<Channel>? scope, String? scopeName}) async {
+    _viewerActive();
     if (scope != null) {
       _scopeIds = [for (final c in scope) c.id];
       _scopeName = scopeName;
@@ -284,6 +330,7 @@ class LiveController extends ChangeNotifier {
   /// Sets the volume of whatever is playing: this window, or the TV while
   /// casting.
   Future<void> setVolume(double volume) async {
+    _viewerActive();
     settings.volume = volume;
     final remote = _remote;
     if (remote != null) {
@@ -300,6 +347,7 @@ class LiveController extends ChangeNotifier {
     await _remoteSub?.cancel();
     _remote = remote;
     _remoteSub = remote.events.listen(_onRemote);
+    _viewerActive();
     _cancelRecovery();
     _retry.reset();
     unawaited(player.stop());
@@ -323,6 +371,7 @@ class LiveController extends ChangeNotifier {
     final remote = _remote;
     if (remote == null) return;
     _remote = null;
+    _syncWatchPrompt();
     await _remoteSub?.cancel();
     _remoteSub = null;
     _cancelRecovery();
@@ -401,6 +450,7 @@ class LiveController extends ChangeNotifier {
   Future<void> retryNow() async {
     final channel = _current;
     if (channel == null) return;
+    _viewerActive();
     _failure = null;
     _retry.reset();
     _cancelRecovery();
@@ -434,6 +484,7 @@ class LiveController extends ChangeNotifier {
   }
 
   void _onSession() {
+    _syncWatchPrompt();
     final url = session.url;
     if (session.phase != _loggedPhase) {
       _loggedPhase = session.phase;
@@ -552,8 +603,11 @@ class LiveController extends ChangeNotifier {
     _cancelRecovery();
     _pollTimer?.cancel();
     _digitsTimer?.cancel();
+    _unattendedTimer?.cancel();
     session.removeListener(_onSession);
     settings.removeListener(_onSettings);
+    player.externalPlayback.removeListener(_syncWatchPrompt);
+    _watchPromptElsewhere.dispose();
     unawaited(_remoteSub?.cancel());
     for (final sub in _subs) {
       unawaited(sub.cancel());

@@ -9,6 +9,7 @@ import 'package:ziptop/cast/cast_client.dart';
 import 'package:ziptop/cast/cast_discovery.dart';
 import 'package:ziptop/cast/cast_message.dart';
 import 'package:ziptop/core/models/catalog.dart';
+import 'package:ziptop/core/models/playback.dart';
 import 'package:ziptop/core/session/playback_session.dart';
 import 'package:ziptop/core/stores/settings_store.dart';
 import 'package:ziptop/features/live/live_controller.dart';
@@ -206,6 +207,95 @@ void main() {
       expect(live.remote, isNull);
       expect(remote.mediaStops, 0);
       expect(player.played, hasLength(2));
+    });
+
+    test('a watch prompt already up is answered when casting starts', () async {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      await live.tune(channel);
+      await settle();
+      // Playing here, the viewer sees the question and answers it.
+      expect(session.warningSeconds, 30);
+      expect(api.calls, isNot(contains('extend')));
+
+      await live.startCasting(remote);
+      expect(session.warningSeconds, isNull);
+      expect(live.watchPromptElsewhere.value, isFalse);
+      expect(api.calls, contains('extend'));
+
+      await live.stopCasting();
+      expect(session.autoExtendWatch, isFalse);
+    });
+
+    test('watch prompts are answered while casting, until the limit', () {
+      fakeAsync((async) {
+        unawaited(live.tune(channel));
+        async.flushMicrotasks();
+        unawaited(live.startCasting(remote));
+        async.flushMicrotasks();
+
+        api.heartbeats.add(const HeartbeatWarn(10));
+        async.elapse(PlaybackSession.heartbeatInterval);
+        expect(session.warningSeconds, isNull);
+        expect(api.calls.where((c) => c == 'extend'), hasLength(1));
+
+        async.elapse(LiveController.unattendedLimit);
+        api.heartbeats.add(const HeartbeatWarn(30));
+        async.elapse(PlaybackSession.heartbeatInterval);
+        expect(session.warningSeconds, isNotNull);
+        expect(live.watchPromptElsewhere.value, isTrue);
+        expect(api.calls.where((c) => c == 'extend'), hasLength(1));
+
+        // Answering starts the limit over.
+        live.keepWatching();
+        expect(live.watchPromptElsewhere.value, isFalse);
+        api.heartbeats.add(const HeartbeatWarn(30));
+        async.elapse(PlaybackSession.heartbeatInterval * 2);
+        expect(session.warningSeconds, isNull);
+        expect(api.calls.where((c) => c == 'extend'), hasLength(3));
+
+        unawaited(session.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('using ZipTop while casting starts the limit over', () {
+      fakeAsync((async) {
+        unawaited(live.tune(channel));
+        unawaited(live.startCasting(remote));
+        async.flushMicrotasks();
+        async.elapse(LiveController.unattendedLimit - const Duration(minutes: 1));
+        unawaited(live.setVolume(40));
+        async.elapse(const Duration(minutes: 2));
+        expect(session.autoExtendWatch, isTrue);
+        unawaited(session.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('an unanswered prompt past the limit stops the TV', () {
+      fakeAsync((async) {
+        unawaited(live.tune(channel));
+        async.flushMicrotasks();
+        unawaited(live.startCasting(remote));
+        async.elapse(LiveController.unattendedLimit);
+        api.heartbeats.addAll(const [HeartbeatWarn(10), HeartbeatWarn(0)]);
+        async.elapse(PlaybackSession.heartbeatInterval + const Duration(seconds: 11));
+        expect(session.phase, SessionPhase.watchTimeUp);
+        expect(remote.mediaStops, 1);
+        expect(live.watchPromptElsewhere.value, isFalse);
+      });
+    });
+
+    test('watch prompts are answered on AirPlay', () async {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      await live.tune(channel);
+      await settle();
+      player.externalPlayback.value = true;
+      expect(session.warningSeconds, isNull);
+      expect(session.autoExtendWatch, isTrue);
+      expect(api.calls, contains('extend'));
+      player.externalPlayback.value = false;
+      expect(session.autoExtendWatch, isFalse);
     });
 
     test('volume follows the device while casting', () async {

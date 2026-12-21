@@ -67,8 +67,9 @@ class PlaybackSession extends ChangeNotifier {
   final StreamSlots? slots;
 
   /// Answer "are you still watching?" automatically. For unattended
-  /// recordings, which have nobody to ask.
-  final bool autoExtendWatch;
+  /// recordings, which have nobody to ask, and for a picture on a TV, where
+  /// the question can't be seen.
+  bool autoExtendWatch;
 
   static const maxKickRetries = 2;
   static const kickRetryDelay = Duration(seconds: 2);
