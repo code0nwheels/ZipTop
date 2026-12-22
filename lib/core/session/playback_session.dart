@@ -71,6 +71,11 @@ class PlaybackSession extends ChangeNotifier {
   /// the question can't be seen.
   bool autoExtendWatch;
 
+  /// Called when an automatic answer has gone through. Until then, further
+  /// warnings are the same question, asked again because the answer was lost.
+  VoidCallback? onAutoExtended;
+  bool _autoExtended = false;
+
   static const maxKickRetries = 2;
   static const kickRetryDelay = Duration(seconds: 2);
 
@@ -150,6 +155,22 @@ class PlaybackSession extends ChangeNotifier {
     _warningSeconds = null;
     _notify();
     _quietly(_api.extendWatch());
+  }
+
+  /// [extendWatch] on the viewer's behalf.
+  void autoExtend() {
+    _autoExtended = true;
+    extendWatch();
+  }
+
+  /// Drops an automatic answer that hasn't gone through yet, so it won't be
+  /// reported to [onAutoExtended].
+  void forgetAutoExtend() => _autoExtended = false;
+
+  void _autoExtendAccepted() {
+    if (!_autoExtended) return;
+    _autoExtended = false;
+    onAutoExtended?.call();
   }
 
   /// Ends the session and releases the server slot.
@@ -243,6 +264,7 @@ class PlaybackSession extends ChangeNotifier {
           _watchTimeUp(outcome.message);
           return;
         }
+        _autoExtended = true;
         try {
           await _api.extendWatch();
         } catch (_) {
@@ -253,7 +275,9 @@ class PlaybackSession extends ChangeNotifier {
 
       _url = url;
       _set(SessionPhase.playing);
+      if (outcome is HeartbeatOk) _autoExtendAccepted();
       if (outcome is HeartbeatWarn && autoExtendWatch) {
+        _autoExtended = true;
         _quietly(_api.extendWatch());
       } else if (outcome is HeartbeatWarn) {
         final seconds = outcome.secondsRemaining ?? 0;
@@ -327,6 +351,7 @@ class PlaybackSession extends ChangeNotifier {
           // The window is account-wide, so Ok can also mean the viewer
           // answered the prompt on another device.
           _kickRetries = 0;
+          _autoExtendAccepted();
           _deadlineTimer?.cancel();
           _countdownTimer?.cancel();
           if (_warningSeconds != null) {
@@ -334,6 +359,7 @@ class PlaybackSession extends ChangeNotifier {
             _notify();
           }
         case HeartbeatWarn() when autoExtendWatch:
+          _autoExtended = true;
           _quietly(_api.extendWatch());
         case HeartbeatKicked(:final reason)
             when autoExtendWatch &&
@@ -341,6 +367,7 @@ class PlaybackSession extends ChangeNotifier {
                 _kickRetries < maxKickRetries:
           // Acknowledge the window and see whether the server takes us back.
           _kickRetries++;
+          _autoExtended = true;
           _quietly(_api.extendWatch());
           next = kickRetryDelay;
         case HeartbeatWarn(:final secondsRemaining):

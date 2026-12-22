@@ -66,6 +66,7 @@ class LiveController extends ChangeNotifier {
     required this.player,
   }) : _preferences = settings.playerPreferences {
     session.addListener(_onSession);
+    session.onAutoExtended = _onAutoExtended;
     settings.addListener(_onSettings);
     player.externalPlayback.addListener(_syncWatchPrompt);
     unawaited(player.applyPreferences(_preferences));
@@ -92,11 +93,6 @@ class LiveController extends ChangeNotifier {
   static const maxNumberDigits = 4;
   static const numberCommitDelay = Duration(seconds: 2);
   static const numberErrorFlash = Duration(milliseconds: 700);
-
-  /// How long after the viewer last did something here "are you still
-  /// watching?" is answered for them while the picture is on a TV. After
-  /// that it is asked, so a TV left on doesn't stream forever.
-  static const unattendedLimit = Duration(hours: 4);
   static const _errorGrace = Duration(seconds: 4);
 
   /// How long the stream may buffer before it is reloaded.
@@ -140,35 +136,39 @@ class LiveController extends ChangeNotifier {
   Channel? get previous => _previous;
 
   /// True while "are you still watching?" waits for an answer and the picture
-  /// is on a TV (cast or AirPlay), which only happens past [unattendedLimit].
-  /// The question only shows in this window, which the viewer probably isn't
-  /// looking at.
+  /// is on a TV (cast or AirPlay), once one has already been answered for
+  /// the viewer. The question only shows in this window, which they probably
+  /// aren't looking at.
   ValueListenable<bool> get watchPromptElsewhere => _watchPromptElsewhere;
   final _watchPromptElsewhere = ValueNotifier(false);
 
-  Timer? _unattendedTimer;
-  bool _unattended = false;
+  /// Whether a question has been answered for the viewer since they last did
+  /// something here. One is; the next is asked, so a TV left on doesn't
+  /// stream forever.
+  bool _answeredForViewer = false;
+
+  void _onAutoExtended() {
+    _answeredForViewer = true;
+    _syncWatchPrompt();
+  }
 
   void _syncWatchPrompt() {
     if (_disposed) return;
     final elsewhere = _remote != null || player.externalPlayback.value;
-    session.autoExtendWatch = elsewhere && !_unattended;
+    session.autoExtendWatch = elsewhere && !_answeredForViewer;
     if (session.autoExtendWatch && session.warningSeconds != null) {
       // Already being asked when the picture moved to the TV.
-      session.extendWatch();
+      session.autoExtend();
     }
     _watchPromptElsewhere.value = elsewhere && session.warningSeconds != null;
   }
 
-  /// The viewer did something here, so [unattendedLimit] starts over.
+  /// The viewer did something here, so the next question is answered for them
+  /// again.
   void _viewerActive() {
     if (_disposed) return;
-    _unattendedTimer?.cancel();
-    _unattendedTimer = Timer(unattendedLimit, () {
-      _unattended = true;
-      _syncWatchPrompt();
-    });
-    _unattended = false;
+    _answeredForViewer = false;
+    session.forgetAutoExtend();
     _syncWatchPrompt();
   }
 
@@ -603,7 +603,7 @@ class LiveController extends ChangeNotifier {
     _cancelRecovery();
     _pollTimer?.cancel();
     _digitsTimer?.cancel();
-    _unattendedTimer?.cancel();
+    session.onAutoExtended = null;
     session.removeListener(_onSession);
     settings.removeListener(_onSettings);
     player.externalPlayback.removeListener(_syncWatchPrompt);

@@ -352,9 +352,9 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
     }
   }
 
-  /// "Are you still watching?" while the picture is on a TV, once ZipTop no
-  /// longer answers it by itself ([LiveController.unattendedLimit]): it is
-  /// only in this window, which may be in the tray, minimized, behind other
+  /// "Are you still watching?" while the picture is on a TV, once ZipTop has
+  /// already answered one by itself ([LiveController.watchPromptElsewhere]):
+  /// it is only in this window, which may be in the tray, minimized, behind other
   /// windows or showing the guide. Brings it up, and keeps it on top until it
   /// is answered or runs out.
   void _onWatchPromptElsewhere() {

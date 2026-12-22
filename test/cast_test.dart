@@ -226,58 +226,86 @@ void main() {
       expect(session.autoExtendWatch, isFalse);
     });
 
-    test('watch prompts are answered while casting, until the limit', () {
+    int answers() => api.calls.where((c) => c == 'extend').length;
+
+    void castInFakeTime(FakeAsync async) {
+      unawaited(live.tune(channel));
+      async.flushMicrotasks();
+      unawaited(live.startCasting(remote));
+      async.flushMicrotasks();
+    }
+
+    /// The server asks on the next beat.
+    void ask(FakeAsync async) {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      async.elapse(PlaybackSession.heartbeatInterval);
+    }
+
+    test('one watch prompt is answered while casting, the next is asked', () {
       fakeAsync((async) {
-        unawaited(live.tune(channel));
-        async.flushMicrotasks();
-        unawaited(live.startCasting(remote));
-        async.flushMicrotasks();
-
-        api.heartbeats.add(const HeartbeatWarn(10));
-        async.elapse(PlaybackSession.heartbeatInterval);
+        castInFakeTime(async);
+        ask(async);
         expect(session.warningSeconds, isNull);
-        expect(api.calls.where((c) => c == 'extend'), hasLength(1));
+        expect(answers(), 1);
 
-        async.elapse(LiveController.unattendedLimit);
-        api.heartbeats.add(const HeartbeatWarn(30));
-        async.elapse(PlaybackSession.heartbeatInterval);
+        async.elapse(const Duration(hours: 3));
+        ask(async);
         expect(session.warningSeconds, isNotNull);
         expect(live.watchPromptElsewhere.value, isTrue);
-        expect(api.calls.where((c) => c == 'extend'), hasLength(1));
+        expect(answers(), 1);
 
-        // Answering starts the limit over.
+        // Answering here means the next one is answered for them again.
         live.keepWatching();
         expect(live.watchPromptElsewhere.value, isFalse);
-        api.heartbeats.add(const HeartbeatWarn(30));
-        async.elapse(PlaybackSession.heartbeatInterval * 2);
+        expect(answers(), 2);
+        async.elapse(const Duration(hours: 3));
+        ask(async);
         expect(session.warningSeconds, isNull);
-        expect(api.calls.where((c) => c == 'extend'), hasLength(3));
+        expect(answers(), 3);
 
         unawaited(session.close());
         async.flushMicrotasks();
       });
     });
 
-    test('using ZipTop while casting starts the limit over', () {
+    test('a watch prompt repeated because the answer was lost is answered again', () {
       fakeAsync((async) {
-        unawaited(live.tune(channel));
-        unawaited(live.startCasting(remote));
+        castInFakeTime(async);
+        ask(async);
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNull);
+
+        // Gone through: that was the one.
+        async.elapse(PlaybackSession.heartbeatInterval);
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNotNull);
+
+        unawaited(session.close());
         async.flushMicrotasks();
-        async.elapse(LiveController.unattendedLimit - const Duration(minutes: 1));
+      });
+    });
+
+    test('using ZipTop after a prompt was answered allows another', () {
+      fakeAsync((async) {
+        castInFakeTime(async);
+        ask(async);
+        async.elapse(const Duration(hours: 1));
         unawaited(live.setVolume(40));
-        async.elapse(const Duration(minutes: 2));
-        expect(session.autoExtendWatch, isTrue);
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNull);
         unawaited(session.close());
         async.flushMicrotasks();
       });
     });
 
-    test('an unanswered prompt past the limit stops the TV', () {
+    test('an unanswered second prompt stops the TV', () {
       fakeAsync((async) {
-        unawaited(live.tune(channel));
-        async.flushMicrotasks();
-        unawaited(live.startCasting(remote));
-        async.elapse(LiveController.unattendedLimit);
+        castInFakeTime(async);
+        ask(async);
+        async.elapse(PlaybackSession.heartbeatInterval);
         api.heartbeats.addAll(const [HeartbeatWarn(10), HeartbeatWarn(0)]);
         async.elapse(PlaybackSession.heartbeatInterval + const Duration(seconds: 11));
         expect(session.phase, SessionPhase.watchTimeUp);
