@@ -127,6 +127,7 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
       session: _session,
       player: _player,
     );
+    _live.watchPromptElsewhere.addListener(_onWatchPromptElsewhere);
     _cast = CastController(live: _live, config: ref.read(apiConfigProvider));
     _multi = MultiviewController(
       catalog: _catalog,
@@ -349,6 +350,38 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
       _liveSuspended = false;
       await _live.resume();
     }
+  }
+
+  /// "Are you still watching?" while the picture is on a TV, once ZipTop has
+  /// already answered one by itself ([LiveController.watchPromptElsewhere]):
+  /// it is only in this window, which may be in the tray, minimized, behind other
+  /// windows or showing the guide. Brings it up, and keeps it on top until it
+  /// is answered or runs out.
+  void _onWatchPromptElsewhere() {
+    if (_live.watchPromptElsewhere.value) {
+      unawaited(_raiseForWatchPrompt());
+    } else if (!_closing) {
+      // The mini player is always on top anyway.
+      unawaited(windowManager.setAlwaysOnTop(_mini));
+    }
+  }
+
+  Future<void> _raiseForWatchPrompt() async {
+    if (_closing || !mounted) return;
+    unawaited(SystemSound.play(SystemSoundType.alert));
+    _showView(_View.live);
+    if (_inTray) {
+      await _restoreFromTray();
+    } else if (await windowManager.isMinimized()) {
+      await windowManager.restore();
+    } else if (!await windowManager.isVisible()) {
+      await windowManager.show();
+    }
+    // Answered, or ZipTop closed, in the meantime.
+    if (!mounted || _closing || !_live.watchPromptElsewhere.value) return;
+    // On top rather than focused: a window that is merely covered comes up
+    // without taking the keyboard from whatever is being typed in.
+    await windowManager.setAlwaysOnTop(true);
   }
 
   /// Brought back from the taskbar after minimizing in place of the tray.
@@ -870,6 +903,8 @@ class _ShellScreenState extends ConsumerState<ShellScreen> with WindowListener, 
     unawaited(windowManager.setPreventClose(false));
     _controlsTimer?.cancel();
     _bootRetry?.cancel();
+    if (_live.watchPromptElsewhere.value) unawaited(windowManager.setAlwaysOnTop(false));
+    _live.watchPromptElsewhere.removeListener(_onWatchPromptElsewhere);
     _settings.removeListener(_multi.refreshAudio);
     _multi.dispose();
     _focus.dispose();

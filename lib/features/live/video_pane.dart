@@ -113,7 +113,7 @@ class _VideoPaneState extends State<VideoPane> {
             message: session.message ?? 'Watch time limit reached.',
             action: 'Keep watching',
             onAction: () {
-              session.extendWatch();
+              live.keepWatching();
               unawaited(live.retryNow());
             },
           ),
@@ -246,7 +246,7 @@ class _VideoPaneState extends State<VideoPane> {
                               ),
                               const SizedBox(height: 16),
                               FilledButton(
-                                onPressed: session.extendWatch,
+                                onPressed: live.keepWatching,
                                 child: const Text('Keep watching'),
                               ),
                             ],

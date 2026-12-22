@@ -9,6 +9,7 @@ import 'package:ziptop/cast/cast_client.dart';
 import 'package:ziptop/cast/cast_discovery.dart';
 import 'package:ziptop/cast/cast_message.dart';
 import 'package:ziptop/core/models/catalog.dart';
+import 'package:ziptop/core/models/playback.dart';
 import 'package:ziptop/core/session/playback_session.dart';
 import 'package:ziptop/core/stores/settings_store.dart';
 import 'package:ziptop/features/live/live_controller.dart';
@@ -206,6 +207,123 @@ void main() {
       expect(live.remote, isNull);
       expect(remote.mediaStops, 0);
       expect(player.played, hasLength(2));
+    });
+
+    test('a watch prompt already up is answered when casting starts', () async {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      await live.tune(channel);
+      await settle();
+      // Playing here, the viewer sees the question and answers it.
+      expect(session.warningSeconds, 30);
+      expect(api.calls, isNot(contains('extend')));
+
+      await live.startCasting(remote);
+      expect(session.warningSeconds, isNull);
+      expect(live.watchPromptElsewhere.value, isFalse);
+      expect(api.calls, contains('extend'));
+
+      await live.stopCasting();
+      expect(session.autoExtendWatch, isFalse);
+    });
+
+    int answers() => api.calls.where((c) => c == 'extend').length;
+
+    void castInFakeTime(FakeAsync async) {
+      unawaited(live.tune(channel));
+      async.flushMicrotasks();
+      unawaited(live.startCasting(remote));
+      async.flushMicrotasks();
+    }
+
+    /// The server asks on the next beat.
+    void ask(FakeAsync async) {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      async.elapse(PlaybackSession.heartbeatInterval);
+    }
+
+    test('one watch prompt is answered while casting, the next is asked', () {
+      fakeAsync((async) {
+        castInFakeTime(async);
+        ask(async);
+        expect(session.warningSeconds, isNull);
+        expect(answers(), 1);
+
+        async.elapse(const Duration(hours: 3));
+        ask(async);
+        expect(session.warningSeconds, isNotNull);
+        expect(live.watchPromptElsewhere.value, isTrue);
+        expect(answers(), 1);
+
+        // Answering here means the next one is answered for them again.
+        live.keepWatching();
+        expect(live.watchPromptElsewhere.value, isFalse);
+        expect(answers(), 2);
+        async.elapse(const Duration(hours: 3));
+        ask(async);
+        expect(session.warningSeconds, isNull);
+        expect(answers(), 3);
+
+        unawaited(session.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch prompt repeated because the answer was lost is answered again', () {
+      fakeAsync((async) {
+        castInFakeTime(async);
+        ask(async);
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNull);
+
+        // Gone through: that was the one.
+        async.elapse(PlaybackSession.heartbeatInterval);
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNotNull);
+
+        unawaited(session.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('using ZipTop after a prompt was answered allows another', () {
+      fakeAsync((async) {
+        castInFakeTime(async);
+        ask(async);
+        async.elapse(const Duration(hours: 1));
+        unawaited(live.setVolume(40));
+        ask(async);
+        expect(answers(), 2);
+        expect(session.warningSeconds, isNull);
+        unawaited(session.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('an unanswered second prompt stops the TV', () {
+      fakeAsync((async) {
+        castInFakeTime(async);
+        ask(async);
+        async.elapse(PlaybackSession.heartbeatInterval);
+        api.heartbeats.addAll(const [HeartbeatWarn(10), HeartbeatWarn(0)]);
+        async.elapse(PlaybackSession.heartbeatInterval + const Duration(seconds: 11));
+        expect(session.phase, SessionPhase.watchTimeUp);
+        expect(remote.mediaStops, 1);
+        expect(live.watchPromptElsewhere.value, isFalse);
+      });
+    });
+
+    test('watch prompts are answered on AirPlay', () async {
+      api.heartbeats.add(const HeartbeatWarn(30));
+      await live.tune(channel);
+      await settle();
+      player.externalPlayback.value = true;
+      expect(session.warningSeconds, isNull);
+      expect(session.autoExtendWatch, isTrue);
+      expect(api.calls, contains('extend'));
+      player.externalPlayback.value = false;
+      expect(session.autoExtendWatch, isFalse);
     });
 
     test('volume follows the device while casting', () async {
